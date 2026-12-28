@@ -1,0 +1,82 @@
+# Milestone 23: GitHub Actions.
+#
+# On every push and pull request:  all tests (the same 175+ as "mvnw test" on your computer,
+#                                   with real PostgreSQL, Kafka and Redis in Docker).
+# On a push to main, if the tests pass and AWS_ROLE_ARN is set (see scripts/aws/11-github.ps1):
+#                                   the new version goes to AWS (scripts/ci/deploy.sh).
+#                                   If AWS is stopped, nothing is started: start-all runs it later.
+# By hand: the Actions tab, "test-and-deploy", "Run workflow".
+
+name: test-and-deploy
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**']    # a README change needs no tests and no new version
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read            # the least: read the code. The deploy job adds what it needs.
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven      # keeps downloaded libraries between runs: faster
+
+      - name: Run all tests
+        # Windows may have saved mvnw with CRLF endings or without the "run" flag; fix both.
+        run: |
+          sed -i 's/\r$//' mvnw && chmod +x mvnw
+          ./mvnw -B verify
+
+      - name: Keep the test reports when something failed
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports
+          path: target/surefire-reports/
+          retention-days: 7
+
+      - name: Note when deploying is not set up yet
+        if: github.event_name != 'pull_request' && vars.AWS_ROLE_ARN == ''
+        run: echo "Tests passed. Deploying to AWS is off until the AWS_ROLE_ARN variable is set (Milestone 23 in docs/MILESTONES.md)." >> "$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.AWS_ROLE_ARN != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: deploy-aws     # one deploy at a time; a newer push waits for the one before
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write       # lets GitHub sign the "this is repo X, branch main" note for AWS
+    env:
+      AWS_REGION: ap-south-1
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Show the IDs GitHub uses for this repository
+        run: |
+          echo "Account ID: ${{ github.repository_owner_id }}, repository ID: ${{ github.repository_id }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "(Optional, for a private repository: 11-github.ps1 -RepoId ${{ github.repository_id }} pins this exact repository.)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Borrow the AWS role (no stored keys)
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ap-south-1
+          role-session-name: github-${{ github.run_id }}
+
+      - name: Put the new version on AWS
+        run: bash scripts/ci/deploy.sh

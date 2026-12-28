@@ -1,0 +1,9 @@
+target/
+.idea/
+*.iml
+.vscode/
+.DS_Store
+
+# Local settings and passwords: never in Git (Milestone 22).
+.env
+.env.*

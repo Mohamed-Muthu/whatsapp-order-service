@@ -1,0 +1,22 @@
+# Line endings (Milestone 22). Git on Windows changes LF to CRLF by default,
+# which breaks files that run on Linux (in Docker or on the Kafka server).
+# These rules win over that setting, on every computer.
+
+# Everything that is text: stored with LF, and checked out with LF.
+* text=auto eol=lf
+
+# Windows-only scripts need CRLF (cmd's "call :label" can fail with LF).
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+
+# Run on Linux: always LF, even on Windows.
+mvnw text eol=lf
+*.sh text eol=lf
+Dockerfile text eol=lf
+
+# Never touch these.
+*.jar binary
+*.png binary
+*.jpg binary
+*.zip binary

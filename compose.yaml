@@ -1,0 +1,113 @@
+# Runs the whole system on your computer: the database AND the app.
+#
+#   Start everything:   docker compose up -d --build
+#   See app logs:       docker compose logs -f app
+#   Stop everything:    docker compose down        (keeps your orders)
+#   Delete all data:    docker compose down -v
+#
+# Only database + Kafka + Redis: docker compose up -d postgres kafka redis
+# (use this when you run the app with "mvnw spring-boot:run" instead)
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: orders
+      POSTGRES_USER: orders
+      POSTGRES_PASSWORD: orders   # local development only, never use in production
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U orders -d orders"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Kafka (Milestone 13), one node in "KRaft" mode (no ZooKeeper needed).
+  # Two doors ("listeners"): kafka:9092 for the app container, and
+  # localhost:9094 for an app started on your computer with mvnw.
+  kafka:
+    image: apache/kafka:4.1.1
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: INTERNAL://:9092,EXTERNAL://:9094,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,EXTERNAL://localhost:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      # Only one node, so every internal topic keeps just one copy.
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+    ports:
+      - "9094:9094"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 15s
+
+  # Redis (Milestone 14): an in-memory store, used as a cache for menus.
+  # No volume on purpose: a cache can always be rebuilt from PostgreSQL.
+  redis:
+    image: redis:8-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  app:
+    # Build the image from the Dockerfile in this folder.
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      # Inside Docker, "localhost" means the app's own container. The database
+      # is reached by its service name, "postgres". The app reads these values
+      # through the ${DB_URL:...} settings in application.properties.
+      DB_URL: jdbc:postgresql://postgres:5432/orders
+      DB_USERNAME: orders
+      DB_PASSWORD: orders
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      REDIS_HOST: redis
+      # Login settings (Milestone 7). Local values only: on AWS these come
+      # from a secret store, never from a file in the code.
+      JWT_SECRET: local-dev-secret-change-me-0123456789abcdef
+      OWNER_USERNAME: owner
+      OWNER_PASSWORD: owner-pass-123
+      ADMIN_USERNAME: admin
+      ADMIN_PASSWORD: admin-pass-123
+      # WhatsApp (Milestone 11). These local values let you test with the
+      # script in scripts/. For real WhatsApp, use the values from Meta's
+      # dashboard and set WHATSAPP_SEND_ENABLED to "true".
+      WHATSAPP_VERIFY_TOKEN: local-dev-verify-token
+      WHATSAPP_APP_SECRET: local-dev-app-secret
+      WHATSAPP_ACCESS_TOKEN: ""
+      WHATSAPP_SEND_ENABLED: "false"
+      # Milestone 15: answer at most this many messages per customer per minute.
+      # Default 20. To try it with 3: "set WHATSAPP_MAX_MESSAGES_PER_MINUTE=3" before "docker compose up -d".
+      WHATSAPP_MAX_MESSAGES_PER_MINUTE: ${WHATSAPP_MAX_MESSAGES_PER_MINUTE:-20}
+    depends_on:
+      postgres:
+        # Wait until the database answers its health check, not just until
+        # its container has started. Otherwise the app would start too early
+        # and fail with "Connection refused".
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    # If the app crashes, Docker starts it again.
+    restart: unless-stopped
+
+volumes:
+  pgdata:
